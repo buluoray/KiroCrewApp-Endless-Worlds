@@ -166,6 +166,72 @@ _RELATION_CHANGE_WORDS: tuple[tuple[str, str], ...] = (
     ("becom", "set"),
 )
 
+#: What happened to a carried thing. ``gained`` puts it in the player's hands;
+#: the other three take it out (lost, given away, used up or broken).
+HOLDING_CHANGES = ("gained", "lost", "gave", "used")
+DEFAULT_HOLDING_CHANGE = "gained"
+_HOLDING_WORDS: tuple[tuple[str, str], ...] = (
+    ("gain", "gained"),
+    ("given", "gained"),
+    ("receiv", "gained"),
+    ("found", "gained"),
+    ("find", "gained"),
+    ("took", "gained"),
+    ("take", "gained"),
+    ("pick", "gained"),
+    ("acquir", "gained"),
+    ("lost", "lost"),
+    ("lose", "lost"),
+    ("stolen", "lost"),
+    ("steal", "lost"),
+    ("mislai", "lost"),
+    ("gave", "gave"),
+    ("give", "gave"),
+    ("sold", "gave"),
+    ("sell", "gave"),
+    ("trade", "gave"),
+    ("hand", "gave"),
+    ("used", "used"),
+    ("use", "used"),
+    ("spent", "used"),
+    ("consum", "used"),
+    ("burn", "used"),
+    ("broke", "used"),
+    ("break", "used"),
+    ("destroy", "used"),
+)
+
+#: A standing commitment (a promise, a debt, a secret, an injury) is open until the
+#: narrator says it is closed.
+_COMMITMENT_CLOSED_WORDS = (
+    "clos",
+    "done",
+    "kept",
+    "paid",
+    "fulfil",
+    "resolv",
+    "broke",
+    "ended",
+    "settled",
+    "healed",
+    "over",
+    "released",
+)
+
+#: At most this many holdings / merges / commitments one turn may declare.
+MAX_HOLDINGS_PER_TURN = 8
+MAX_MERGES_PER_TURN = 4
+MAX_COMMITMENTS_PER_TURN = 6
+#: How many carried things, and how many recently gone, one read shows.
+MAX_HOLDING_ROWS = 20
+MAX_GONE_ROWS = 5
+#: Open commitments one read shows, and recently closed ones.
+MAX_COMMITMENT_ROWS = 12
+MAX_CLOSED_COMMITMENT_ROWS = 3
+#: Open threads one read shows.
+MAX_THREAD_ROWS = 8
+_MAX_ALIASES = 12
+
 #: The player is an entity every life has without declaring it.
 PLAYER = "player"
 
@@ -252,6 +318,18 @@ def build_index(chronicle: list[dict[str, Any]]) -> dict[str, Any]:
     threads: dict[str, dict[str, Any]] = {}
     relations: list[dict[str, Any]] = []
     echoed_at: dict[str, list[int]] = {}
+    holdings: dict[str, dict[str, Any]] = {}
+    commitments: dict[str, dict[str, Any]] = {}
+    aim: dict[str, Any] = {}
+    #: An entity id that was folded into another: ``old id -> id it became``.
+    redirect: dict[str, str] = {}
+
+    def canon(eid: str) -> str:
+        seen: set[str] = set()
+        while eid in redirect and eid not in seen:
+            seen.add(eid)
+            eid = redirect[eid]
+        return eid
 
     for entry in chronicle:
         memory = entry.get("memory")
@@ -263,8 +341,17 @@ def build_index(chronicle: list[dict[str, Any]]) -> dict[str, Any]:
         action = str(entry.get("action") or "")
 
         for ent in memory.get("entities") or []:
-            eid = str(ent.get("id") or "")
+            raw_eid = str(ent.get("id") or "")
+            eid = canon(raw_eid)
             known = entities.get(eid)
+            if eid != raw_eid and known is not None:
+                # Declared again under an id that was folded into another one:
+                # it is the same entity, and the old name is only an alias now.
+                for alias in [raw_eid, ent.get("name"), *(ent.get("aliases") or [])]:
+                    alias = str(alias or "")
+                    if alias and alias != known["name"] and alias not in known["aliases"]:
+                        known["aliases"].append(alias)
+                continue
             if known is None:
                 entities[eid] = {
                     "kind": str(ent.get("kind") or ""),
@@ -290,6 +377,74 @@ def build_index(chronicle: list[dict[str, Any]]) -> dict[str, Any]:
                     known["name"] = str(ent["name"])
                 if ent.get("summary"):
                     known["summary"] = str(ent["summary"])
+
+        # An unnamed figure that later gets a name (or a second id for the same
+        # person) is folded into one entity BEFORE this turn's events read it.
+        for merge in memory.get("merges") or []:
+            if not isinstance(merge, dict):
+                continue
+            src, dst = canon(str(merge.get("from") or "")), canon(str(merge.get("into") or ""))
+            if src == dst or PLAYER in (src, dst) or src not in entities or dst not in entities:
+                continue
+            gone, keep = entities.pop(src), entities[dst]
+            for alias in [src, gone["name"], *gone["aliases"]]:
+                if alias and alias != keep["name"] and alias not in keep["aliases"]:
+                    keep["aliases"].append(alias)
+            del keep["aliases"][_MAX_ALIASES:]
+            if not keep["summary"]:
+                keep["summary"] = gone["summary"]
+            keep["firstTurn"] = min(keep["firstTurn"], gone["firstTurn"])
+            redirect[src] = dst
+
+        for hold in memory.get("holdings") or []:
+            if not isinstance(hold, dict):
+                continue
+            item = " ".join(str(hold.get("item") or "").split())
+            if not item:
+                continue
+            hkey = _WHITESPACE.sub("-", item.lower())
+            rec = holdings.setdefault(
+                hkey, {"item": item, "status": "gone", "from": "", "turn": turn, "note": ""}
+            )
+            who = str(hold.get("who") or "")
+            note = str(hold.get("note") or "")
+            if str(hold.get("change") or "") == "gained":
+                rec.update(item=item, status="held", turn=turn, **{"from": who})
+                rec.pop("endTurn", None)
+                rec.pop("endHow", None)
+                rec.pop("to", None)
+                rec["note"] = note
+            else:
+                rec.update(status="gone", endTurn=turn, endHow=str(hold.get("change") or ""))
+                rec["to"] = who
+                if note:
+                    rec["note"] = note
+
+        for com in memory.get("commitments") or []:
+            if not isinstance(com, dict):
+                continue
+            text = " ".join(str(com.get("text") or "").split())
+            ckey = str(com.get("key") or "") or _WHITESPACE.sub("-", text.lower())[:48]
+            if not ckey:
+                continue
+            crec = commitments.setdefault(
+                ckey,
+                {"key": ckey, "text": text, "kind": "", "who": "", "status": "open", "since": turn},
+            )
+            if text:
+                crec["text"] = text
+            for field in ("kind", "who"):
+                if com.get(field):
+                    crec[field] = str(com[field])
+            crec["status"] = "closed" if str(com.get("status") or "") == "closed" else "open"
+            crec["touched"] = turn
+            if crec["status"] == "closed":
+                crec["closedTurn"] = turn
+            else:
+                crec.pop("closedTurn", None)
+
+        if isinstance(memory.get("aim"), str) and memory["aim"].strip():
+            aim = {"text": memory["aim"].strip(), "turn": turn}
 
         for ev in memory.get("events") or []:
             cid = event_id(turn, str(ev.get("key") or ""))
@@ -347,13 +502,119 @@ def build_index(chronicle: list[dict[str, Any]]) -> dict[str, Any]:
         if decision is not None and decision["id"] not in events:
             events[decision["id"]] = decision
 
+    if redirect:
+        # Everything that named a folded entity now names the one it became, old
+        # turns included: the chronicle is untouched, only this reading changes.
+        for ev in events.values():
+            ev["participants"] = list(dict.fromkeys(canon(p) for p in ev["participants"]))
+            if ev["place"]:
+                ev["place"] = canon(ev["place"])
+        for rel in relations:
+            rel["from"], rel["to"] = canon(rel["from"]), canon(rel["to"])
+
     return {
         "entities": entities,
         "events": events,
         "threads": threads,
         "relations": relations,
         "echoedAt": echoed_at,
+        "holdings": holdings,
+        "commitments": commitments,
+        "aim": aim,
+        "redirect": redirect,
     }
+
+
+def _namer(index: dict[str, Any]) -> Any:
+    """A function from an entity id (or free words) to the name it goes by now."""
+    redirect = index.get("redirect") or {}
+    entities = index["entities"]
+
+    def named(ref: str) -> str:
+        seen: set[str] = set()
+        while ref in redirect and ref not in seen:
+            seen.add(ref)
+            ref = redirect[ref]
+        ent = entities.get(ref)
+        return str(ent["name"]) if ent is not None else ref
+
+    return named
+
+
+def holdings_view(index: dict[str, Any]) -> list[dict[str, Any]]:
+    """What the player carries, and what recently left their hands, for a read.
+
+    Held things come first, newest gained first. A thing that is gone says how
+    and to whom, so a narrator does not hand the same object over twice or treat a
+    given-away thing as still in a pocket. Names are the entities' current names,
+    so a figure folded into another reads under the name it finally got.
+    """
+    named = _namer(index)
+    held: list[dict[str, Any]] = []
+    gone: list[dict[str, Any]] = []
+    for rec in index.get("holdings", {}).values():
+        if rec["status"] == "held":
+            row = {"item": rec["item"], "since": rec["turn"]}
+            if rec["from"]:
+                row["from"] = named(rec["from"])
+            if rec["note"]:
+                row["note"] = rec["note"]
+            held.append(row)
+        else:
+            row = {
+                "item": rec["item"],
+                "no longer held": rec.get("endHow") or "gone",
+                "turn": rec.get("endTurn", rec["turn"]),
+            }
+            if rec.get("to"):
+                row["to"] = named(rec["to"])
+            gone.append(row)
+    held.sort(key=lambda r: -int(r["since"]))
+    gone.sort(key=lambda r: -int(r["turn"]))
+    return held[:MAX_HOLDING_ROWS] + gone[:MAX_GONE_ROWS]
+
+
+def commitments_view(index: dict[str, Any]) -> list[dict[str, Any]]:
+    """Open promises, debts, secrets and injuries, plus a few that just closed."""
+    named = _namer(index)
+    open_rows: list[tuple[int, dict[str, Any]]] = []
+    closed_rows: list[tuple[int, dict[str, Any]]] = []
+    for rec in index.get("commitments", {}).values():
+        row: dict[str, Any] = {"text": rec["text"], "since": rec["since"]}
+        if rec["kind"]:
+            row["kind"] = rec["kind"]
+        if rec["who"]:
+            row["with"] = named(rec["who"])
+        if rec["status"] == "open":
+            open_rows.append((int(rec.get("touched", rec["since"])), row))
+        else:
+            row["closed"] = rec.get("closedTurn", rec.get("touched", rec["since"]))
+            closed_rows.append((int(row["closed"]), row))
+    open_rows.sort(key=lambda r: -r[0])
+    closed_rows.sort(key=lambda r: -r[0])
+    return [r for _, r in open_rows[:MAX_COMMITMENT_ROWS]] + [
+        r for _, r in closed_rows[:MAX_CLOSED_COMMITMENT_ROWS]
+    ]
+
+
+def threads_view(index: dict[str, Any]) -> list[dict[str, Any]]:
+    """Unresolved threads, the longest-untouched first, each with what it is about."""
+    about: dict[str, str] = {}
+    for ev in sorted(index["events"].values(), key=lambda e: (e["turn"], e["id"])):
+        for th in ev["threads"]:
+            about[th["id"]] = ev["title"]
+    rows = [
+        {
+            "thread": tid,
+            "about": about.get(tid, ""),
+            "opened": rec["opened"],
+            "lastTouched": rec["lastTouched"],
+        }
+        for tid, rec in index["threads"].items()
+        if rec["resolved"] is None
+    ]
+    rows.sort(key=lambda r: (r["lastTouched"], r["thread"]))
+    return rows[:MAX_THREAD_ROWS]
 
 
 def _decision_event(entry: dict[str, Any], turn: int, action: str) -> dict[str, Any] | None:
@@ -662,8 +923,11 @@ def sanitize_memory(
         at_id[eid] = len(kept_entities)
         kept_entities.append({**ent, "id": eid, "kind": kind})
 
+    redirect = index.get("redirect") or {}
+
     def resolve(ref: str) -> str:
         """The kind of a resolvable entity reference, or '' if unknown."""
+        ref = redirect.get(ref, ref)
         if ref == PLAYER:
             return "character"
         if ref in declared:
@@ -926,7 +1190,100 @@ def sanitize_memory(
                 )
         kept_relations.append(clean_rel)
 
+    # -- merges: two ids for one figure. Both must already be entities of the same
+    # kind; anything else would mean inventing an identity, so it is dropped.
+    kept_merges: list[dict[str, str]] = []
+    for i, mg in enumerate((memory.get("merges") or [])[:MAX_MERGES_PER_TURN]):
+        path = f"memory.merges[{i}]"
+        if not isinstance(mg, dict):
+            continue
+        src = resolve_repaired(mg.get("from"), f"{path}.from", "from")
+        dst = resolve_repaired(mg.get("into"), f"{path}.into", "into")
+        problem = ""
+        if not resolve(src) or not resolve(dst):
+            problem = "both ids must be entities already declared"
+        elif PLAYER in (src, dst):
+            problem = "the player cannot be merged"
+        elif src == dst or redirect.get(src, src) == redirect.get(dst, dst):
+            problem = "those are already one entity"
+        elif resolve(src) != resolve(dst):
+            problem = f"{src} is a {resolve(src)} and {dst} is a {resolve(dst)}"
+        if problem:
+            drop(path, "two entities of one kind", f"Dropped the merge at {path}: {problem}.")
+            continue
+        kept_merges.append({"from": src, "into": dst})
+
+    def who_of(raw: Any, path: str) -> str:
+        """An entity id when the words resolve to one, otherwise the words as written."""
+        who = " ".join(str(raw or "").split())[:64]
+        if not who:
+            return ""
+        ref = resolve_repaired(who, path, "who")
+        return ref if resolve(ref) else who
+
+    # -- holdings: what the player carries. Free text for the item; who is an
+    # entity id when it resolves, otherwise kept as the words the narrator wrote.
+    kept_holdings: list[dict[str, str]] = []
+    for i, hd in enumerate((memory.get("holdings") or [])[:MAX_HOLDINGS_PER_TURN]):
+        path = f"memory.holdings[{i}]"
+        if not isinstance(hd, dict):
+            continue
+        item = " ".join(str(hd.get("item") or "").split())[:80]
+        if not item:
+            drop(
+                f"{path}.item", "the name of the thing", f"Dropped the holding at {path}: no item."
+            )
+            continue
+        change = str(hd.get("change") or "")
+        if change not in HOLDING_CHANGES:
+            fixed = _repair_word(change, _HOLDING_WORDS, DEFAULT_HOLDING_CHANGE)
+            repaired(f"{path}.change", f"read {change!r} as {fixed!r}")
+            change = fixed
+        row = {"item": item, "change": change}
+        who = who_of(hd.get("who"), f"{path}.who")
+        if who:
+            row["who"] = who
+        note = " ".join(str(hd.get("note") or "").split())[:160]
+        if note:
+            row["note"] = note
+        kept_holdings.append(row)
+
+    # -- commitments: a promise, debt, secret or injury that stays true across months.
+    kept_commitments: list[dict[str, str]] = []
+    for i, cm in enumerate((memory.get("commitments") or [])[:MAX_COMMITMENTS_PER_TURN]):
+        path = f"memory.commitments[{i}]"
+        if not isinstance(cm, dict):
+            continue
+        text = " ".join(str(cm.get("text") or "").split())[:160]
+        key = repair_id(cm.get("key")) or _WHITESPACE.sub("-", text.lower())[:48]
+        if not text and not repair_id(cm.get("key")):
+            drop(f"{path}.text", "one line saying what it is", f"Dropped the commitment at {path}.")
+            continue
+        status = _repair_word(
+            cm.get("status"), tuple((w, "closed") for w in _COMMITMENT_CLOSED_WORDS), "open"
+        )
+        row = {"key": key, "status": status}
+        if text:
+            row["text"] = text
+        kind = " ".join(str(cm.get("kind") or "").split())[:24]
+        if kind:
+            row["kind"] = kind
+        who = who_of(cm.get("who"), f"{path}.who")
+        if who:
+            row["who"] = who
+        kept_commitments.append(row)
+
+    aim = " ".join(str(memory.get("aim") or "").split())[:160]
+
     clean: dict[str, Any] = {}
+    if kept_merges:
+        clean["merges"] = kept_merges
+    if kept_holdings:
+        clean["holdings"] = kept_holdings
+    if kept_commitments:
+        clean["commitments"] = kept_commitments
+    if aim:
+        clean["aim"] = aim
     if kept_entities:
         clean["entities"] = kept_entities
     if kept_events:
@@ -970,6 +1327,13 @@ def recall_candidates(
 
     open_threads = {tid for tid, rec in index["threads"].items() if rec["resolved"] is None}
     action_lower = action.lower()
+    # Things the player carries, by the plain name the action would use for them.
+    held_names = [
+        re.sub(r"^(?:a|an|the|some)\s+", "", rec["item"].lower()).strip()
+        for rec in (index.get("holdings") or {}).values()
+        if rec["status"] == "held"
+    ]
+    held_names = [n for n in held_names if len(n) >= 3 and n in action_lower]
 
     def last_echo(cid: str) -> int:
         turns = index["echoedAt"].get(cid) or []
@@ -1000,7 +1364,13 @@ def recall_candidates(
                 if ent:
                     names.append(ent["name"])
                     names.extend(ent["aliases"])
-            if any(n and n.lower() in action_lower for n in names):
+            title = re.sub(r"^(?:a|an|the)\s+", "", ev["title"].lower()).strip()
+            body = f"{ev['title']} {ev['summary']}".lower()
+            if (
+                any(n and n.lower() in action_lower for n in names)
+                or (len(title) >= 4 and title in action_lower)
+                or any(n in body for n in held_names)
+            ):
                 score += 3
                 reasons.append("action-mention")
         if touched & open_threads:

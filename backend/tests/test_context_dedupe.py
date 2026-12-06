@@ -157,6 +157,11 @@ def test_the_newest_months_keep_their_whole_prose(app):
         }
     for m in short:
         n = m["turn"]
+        # What the month's declared event SAYS rides along, clipped, so a restarted
+        # conversation can tell what happened without the prose.
+        happened = m.pop("happened")
+        assert len(happened) == 1 and happened[0].startswith(f"Crack {n}: A long retelling.")
+        assert len(happened[0]) <= srv._HAPPENED_CHARS
         assert m == {
             "turn": n,
             "short": True,

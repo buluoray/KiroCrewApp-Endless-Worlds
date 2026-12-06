@@ -84,6 +84,7 @@ except Exception as exc:  # noqa: BLE001
     if not _IMPORT_ERROR:
         _IMPORT_ERROR = f"cannot import kiro_crew.apps.app_storage: {exc}"
 
+import continuity  # noqa: E402
 import limits  # noqa: E402
 import memory_graph  # noqa: E402
 from backdrop import (  # noqa: E402
@@ -328,6 +329,34 @@ _TOOLS: list[dict[str, Any]] = [
                                     },
                                     "corrects": {"type": "string", "maxLength": 96},
                                     "disclosure": {"type": "string", "maxLength": 64},
+                                },
+                            },
+                        },
+                        # Their use is taught by `shape.memory` on the full read, not
+                        # here: this spec rides in every turn's context.
+                        "holdings": {
+                            "type": "array",
+                            "maxItems": 8,
+                            "items": {
+                                "type": "object",
+                                "additionalProperties": True,
+                                "properties": {
+                                    "item": {"type": "string"},
+                                    "change": {"type": "string"},
+                                    "who": {"type": "string"},
+                                    "note": {"type": "string"},
+                                },
+                            },
+                        },
+                        "merges": {
+                            "type": "array",
+                            "maxItems": 4,
+                            "items": {
+                                "type": "object",
+                                "additionalProperties": True,
+                                "properties": {
+                                    "from": {"type": "string"},
+                                    "into": {"type": "string"},
                                 },
                             },
                         },
@@ -1842,6 +1871,42 @@ def _advance_turn(args: dict[str, Any]) -> dict[str, Any]:
         flag = state.get("ended")
         default: str | bool = fired_id or ("retired" if closing else True)
         state["ended"] = flag if isinstance(flag, str) and flag else default
+    # Hold the month back ONCE if the review finds a slip it can name. The marker is
+    # what makes it once: the next attempt at the same turn commits whatever it
+    # sends, so a false positive costs one resend and never wedges a life.
+    review_notes: list[str] = []
+    if not closing:
+        try:
+            review_notes = continuity.review_turn(
+                prose=str(args["prose"]),
+                state=state,
+                voice=voice_of(current),
+                language=str(current.get("language") or "en"),
+                unit=pack.template.clock_unit if pack is not None else "",
+                turn=int(turn),
+                earlier=_earlier,
+                holdings=memory_graph.holdings_view(
+                    memory_graph.build_index(
+                        [*_earlier, {"turn": turn, "memory": memory}] if memory else _earlier
+                    )
+                ),
+            )
+        except Exception:  # noqa: BLE001 — the review is a nicety, never a reason to lose a month
+            review_notes = []
+    if review_notes and not store.review_held(run_id, turn):
+        store.note_review_held(run_id, turn)
+        return {
+            "committed": False,
+            "turn": committed,
+            "reason": "revise-once",
+            "detail": (
+                "Before this month is stored, fix what follows, then resend the WHOLE call "
+                "(prose, choices, state and memory): "
+                + " | ".join(review_notes)
+                + ". If a point is wrong, resend unchanged and it will be stored as it is."
+            ),
+        }
+
     store.commit_state(run_id, state)
     # Provenance rides with the commit: leaves where the final state differs from
     # the narrator's declaration were backend-written (reserved-key carry,
@@ -1942,6 +2007,8 @@ def _advance_turn(args: dict[str, Any]) -> dict[str, Any]:
     # schema would once have refused the whole turn over.
     warnings.extend(gain_drops)
     warnings.extend(fateful_drops)
+    for _note in review_notes:
+        warnings.append({"field": "prose", "expected": "continuity", "detail": _note})
     for _key in args.get("_dropped_top_level") or []:
         warnings.append(
             {
@@ -2078,6 +2145,9 @@ READ_CEILING = limits.READ_CEILING
 #: How long a summary's one line, and its action, may run.
 _LINE_CHARS = 160
 
+#: How long one declared event may run in an older month's summary row.
+_HAPPENED_CHARS = 220
+
 
 def _clip(text: str, limit: int = _LINE_CHARS) -> str:
     text = " ".join(text.split())
@@ -2105,6 +2175,20 @@ def _month_summary(entry: dict[str, Any]) -> dict[str, Any]:
         row["line"] = _clip(first)
     memory = entry.get("memory")
     if isinstance(memory, dict):
+        # What the month's declared events SAY, not only that they exist: a
+        # restarted conversation reads this row instead of the prose, and a
+        # one-line opening cannot carry "a boy gave you a stone".
+        happened = []
+        for ev in memory.get("events") or []:
+            if not isinstance(ev, dict):
+                continue
+            title = " ".join(str(ev.get("title") or "").split())
+            detail = " ".join(str(ev.get("summary") or "").split())
+            line = f"{title}: {detail}" if title and detail and detail != title else title or detail
+            if line:
+                happened.append(_clip(line, _HAPPENED_CHARS))
+        if happened:
+            row["happened"] = happened[:3]
         ids = [
             memory_graph.event_id(turn, str(ev.get("key")))
             for ev in memory.get("events") or []
@@ -2461,6 +2545,20 @@ def _read_runtime(args: dict[str, Any]) -> dict[str, Any]:
                         delivered.append(cid)
                 rows.append(row)
             out["memoryCandidates"] = rows
+    # The standing facts of the life, on EVERY read (full and delta). Each is small,
+    # and a delta read cannot be trusted to still hold them: a gift from twenty
+    # turns ago was forgotten and "found" again as someone else's.
+    carried = memory_graph.holdings_view(graph)
+    if carried:
+        out["holding"] = carried
+    standing = memory_graph.commitments_view(graph)
+    if standing:
+        out["standing"] = standing
+    open_threads = memory_graph.threads_view(graph)
+    if open_threads:
+        out["openThreads"] = open_threads
+    if graph.get("aim"):
+        out["chapterAim"] = graph["aim"]["text"]
     # The people this month is about: how each stands with the protagonist and
     # when they were last seen, plus one offstage person still tied to them.
     # A card's identity in the recall-sent record includes a digest of its body,
@@ -2641,6 +2739,13 @@ def _read_runtime(args: dict[str, Any]) -> dict[str, Any]:
                 path = variant
         if path.is_file():
             pack = read_world(path.read_text(encoding="utf-8"))
+            clock = continuity.elapsed_view(int(state.get("turn") or 0), pack.template.clock_unit)
+            if clock:
+                out["elapsed"] = clock
+            if baseline is None:
+                habits = continuity.pacing_notes(chronicle)
+                if habits:
+                    out["habits"] = habits
             # Static per pack, so once per conversation: a delta read names it as
             # held. A pack edited mid-life is a new tag and goes out again.
             once("world", _narrator_world(summarize(pack)))
