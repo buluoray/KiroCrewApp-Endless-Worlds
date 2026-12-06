@@ -63,7 +63,9 @@ argument.
   The whole read goes out lean and compact, as [surface](surface.md) describes.
   Contract and tests in [turn-loop](turn-loop.md).
 
-- **One slot per conversation, many conversations per life.** A life's
+- **One slot per conversation, many conversations per life.** Planned rotations
+  (chapter, budget, idle) are off by default and enabled with
+  `ENDLESS_PLANNED_ROTATION` ([turn-loop](turn-loop.md)); when on, a life's
   conversation is replaced after a pause past `IDLE_ROTATION_SECS` (5 min), every
   `ROTATION_MAX_TURNS` (8) turns, on a chapter boundary (not the one the opening
   itself opens), on an install change, on

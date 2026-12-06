@@ -271,3 +271,43 @@ when the heir mentions it. The index is rebuilt, so no saved-file migration is
 needed. Pinned by
 `test_game_state_integrity.test_an_inherited_thread_keeps_its_open_state_at_turn_zero`
 and `test_an_inherited_resolved_thread_stays_resolved`.
+
+- **What the player carries is declared, folded forward and handed back on every
+  read.** `memory.holdings` entries (`item`, `change` = `gained`/`lost`/`gave`/`used`,
+  `who`, `note`) fold in chronicle order into `index["holdings"]`; `holdings_view()`
+  lists what is held (newest first) and the few things that recently left, with who
+  and how. The read carries it as `holding` on full AND delta reads, because a gift
+  from twenty turns ago is exactly what a conversation that restarted has lost
+  (a boy gave the player a stone; three turns later the same boy asked where it came
+  from). A free-text giver stays as the words written; one that resolves to an entity
+  is stored as its id and read under the entity's current name. Pinned by
+  `test_continuity_memory.test_a_gift_is_held_and_names_the_giver_under_the_name_he_finally_got`
+  and the three tests after it.
+
+- **Two ids for one figure fold into one without touching the chronicle.**
+  `memory.merges` (`from`, `into`) are applied by `build_index` before the same turn's
+  events: the old entity is removed, its id and names become aliases of the kept one,
+  earlier events and relations are read under the kept id, and a later declaration
+  under the old id lands on the kept entity. `sanitize_memory` drops a merge that
+  names an unknown id, the player, the same entity twice, or two kinds, and resolves
+  a reference to a folded id instead of dropping it. Pinned by
+  `test_a_merged_figure_is_one_entity_and_keeps_the_old_name_as_an_alias`,
+  `test_a_later_declaration_under_the_old_id_lands_on_the_merged_entity` and
+  `test_sanitize_refuses_merges_that_would_invent_or_lose_an_identity`.
+
+- **Standing facts, open threads and the chapter aim ride on every read.**
+  `memory.commitments` (`key`, `text`, `kind`, `who`, `status` open/closed) are open
+  until a later declaration closes them; `commitments_view()` returns the open ones
+  and the three most recently closed as `standing`. `threads_view()` returns unresolved
+  threads, longest untouched first, each with the title of the last event that touched
+  it (`openThreads`). `memory.aim` is one line; the newest wins (`chapterAim`). Pinned
+  by `test_a_commitment_stays_open_until_it_is_closed`,
+  `test_open_threads_name_what_they_are_about_and_list_the_quietest_first` and
+  `test_the_latest_aim_wins`.
+
+- **Recall hears the player's own words.** An old event scores as an
+  `action-mention` when the action names one of its entities, contains the event's
+  title, or names a thing the player holds that the event's title or summary also
+  names. Pinned by
+  `test_the_players_own_words_recall_an_event_by_its_title_and_a_held_thing`.
+
