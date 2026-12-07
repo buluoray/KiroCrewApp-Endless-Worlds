@@ -280,3 +280,21 @@ def test_an_opening_read_carries_no_commit_note(app):
     store = srv._store()
     run = store.create_run({"turn": 0, "worldId": "w"}, {"runId": "r1"})
     assert "commitWith" not in call("endless_read_runtime", runId=run)
+
+
+@pytest.mark.rotation_default
+def test_planned_rotation_is_off_by_default():
+    import turn
+
+    assert turn.PLANNED_ROTATION is False
+
+
+@pytest.mark.rotation_default
+def test_chapter_mode_keeps_only_the_chapter_rotation(monkeypatch, tmp_path):
+    import turn
+
+    monkeypatch.setattr(turn, "PLANNED_ROTATION", "chapter")
+    monkeypatch.setattr(turn, "_should_rotate", lambda *a, **k: "idle")
+    assert turn._planned_rotation(None, "r", 3, False) == ""
+    monkeypatch.setattr(turn, "_should_rotate", lambda *a, **k: "chapter")
+    assert turn._planned_rotation(None, "r", 3, True) == "chapter"

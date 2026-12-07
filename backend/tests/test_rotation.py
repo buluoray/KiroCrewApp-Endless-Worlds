@@ -95,7 +95,7 @@ def test_module_wires_rotation_into_the_reset_seam():
     import inspect
 
     src = inspect.getsource(turn_mod.advance_turn)
-    rotation_branch = src.split("_should_rotate", 1)[1]
+    rotation_branch = src.split("_planned_rotation", 1)[1]
     assert "reset_narrator_conversation" in rotation_branch.split("elif")[0], (
         "rotation must reuse reset_narrator_conversation, not roll its own teardown"
     )

@@ -553,3 +553,31 @@ turn 200 as at turn 1.
   `routes._recover_backdrop` and `mcp_server._commit_fallback_backdrop`; pinned by
   `test_two_failed_illustrators_notify_the_same_narrator_behind_the_gate` and
   `test_narrator_fallback_commit_is_refused_until_recovery_opens_its_gate`.
+
+- **Planned conversation rotation is off by default.** `turn.PLANNED_ROTATION` is
+  False unless `ENDLESS_PLANNED_ROTATION` is `1`/`all` (every planned rotation:
+  chapter, budget, idle) or `chapter` (the chapter boundary only), because each
+  rotation opens a new chat slot and fills the player's session list. The install
+  change, slot heal, reset control and tab dismissal still replace the conversation.
+  The cost is a longer conversation per life until the harness compacts it. Pinned by
+  `test_planned_rotation_is_off_by_default` and
+  `test_chapter_mode_keeps_only_the_chapter_rotation`.
+
+- **A month with a nameable slip is held back once.** Before `commit_state`,
+  `continuity.review_turn` reads the prose, the declared state and the chronicle for a
+  drifted voice, phrases or an opening repeated from the last five months, a gift of
+  something the player already carries (or use of something that left their hands),
+  and an `age` that has not moved for far longer than the world's clock allows. A
+  finding refuses the commit with `reason: revise-once` and the findings in `detail`;
+  the marker `review-<run>` makes it once per (life, turn), so the next attempt commits
+  whatever it sends and the findings ride along as warnings. Nothing is written before
+  the refusal. The English-word checks (voice, gifts) run for English lives only.
+  Pinned by `test_a_month_is_held_back_once_then_stored_and_the_read_carries_the_standing_facts`
+  and the review tests in `test_continuity_memory.py`.
+
+- **A read says how long the life has lived.** `elapsed` (pages and the span by the
+  world's clock unit) rides on every read; `habits` (the same opening or closing across
+  the last six months) rides on full reads. Older months in a full read carry what their
+  declared events say (`happened`, up to three lines of 220 characters) beside the first
+  line of prose.
+

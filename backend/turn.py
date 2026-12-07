@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -98,6 +99,27 @@ ROTATION_MAX_TURNS = 8
 #: over real gaps, breaking at 5 min cost 0.43x today's input if the cache lives
 #: 5 min and 0.55x if it lives 30 — both well under keeping the conversation.
 IDLE_ROTATION_SECS = 300.0
+
+#: Planned rotations (chapter, budget, idle) each open a NEW chat slot, which
+#: fills the player's session list. Off by default: one chat per life. The
+#: install-change, slot-heal, reset and tab-dismissal paths still replace it.
+#: Costs more input per turn on long lives until the harness compacts.
+#: ENDLESS_PLANNED_ROTATION=1 restores all planned rotations; =chapter keeps only
+#: the chapter-boundary one (the narratively clean point).
+_ROTATION_ENV = os.environ.get("ENDLESS_PLANNED_ROTATION", "").strip().lower()
+PLANNED_ROTATION: bool | str = (
+    "chapter" if _ROTATION_ENV == "chapter" else _ROTATION_ENV in ("1", "all", "true")
+)
+
+
+def _planned_rotation(store: RunStore, run_id: str, baseline: int, chapter_crossed: bool) -> str:
+    """The planned rotation reason under the configured mode ('' when off)."""
+    if not PLANNED_ROTATION:
+        return ""
+    reason = _should_rotate(store, run_id, baseline, chapter_crossed)
+    if PLANNED_ROTATION == "chapter" and reason != "chapter":
+        return ""
+    return reason
 
 
 def _should_rotate(
@@ -579,7 +601,7 @@ async def advance_turn(
         store.mark_narrator_generation(run_id, install_generation)
         await narrator.retire_stale_conversations(state_obj, store, run_id)
         TurnPerf(store.data_dir, run_id).mark(wanted, "rotation", reason="install")
-    elif rotate_reason := _should_rotate(store, run_id, baseline, chapter_crossed):
+    elif rotate_reason := _planned_rotation(store, run_id, baseline, chapter_crossed):
         # Planned rotation: the conversation restarts at a narratively clean point
         # (a chapter just opened, or the turn budget below ran out) instead of
         # growing until the harness compacts it at an arbitrary mid-scene point and

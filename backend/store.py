@@ -738,6 +738,27 @@ class RunStore:
             {"turn": int(turn), "count": self.count_slot_heals(run_id, turn) + 1},
         )
 
+    # -- continuity review (revise once) -----------------------------------
+    #
+    # The review may hold a month back ONCE per (life, turn) with what it found; the
+    # narrator's next attempt at the same turn commits whatever it sends. The marker
+    # is what makes it once: a reviewer that could refuse forever would wedge a life
+    # over its own false positive.
+
+    @staticmethod
+    def _review_key(run_id: str) -> str:
+        return f"review-{run_id}"
+
+    def review_held(self, run_id: str, turn: int) -> bool:
+        """Whether this turn was already held back once by the continuity review."""
+        _check_run_id(run_id)
+        raw = self._kv.get(self._review_key(run_id))
+        return isinstance(raw, dict) and int(raw.get("turn") or 0) == int(turn)
+
+    def note_review_held(self, run_id: str, turn: int) -> None:
+        _check_run_id(run_id)
+        self._kv.set(self._review_key(run_id), {"turn": int(turn), "at": time.time()})
+
     # -- backdrop request (the narrator's brief for the illustrator) -------
 
     @staticmethod
@@ -949,6 +970,7 @@ class RunStore:
         self._kv.delete(self._recall_sent_key(run_id))
         self._kv.delete(self._pending_key(run_id))
         self._kv.delete(self._heal_key(run_id))
+        self._kv.delete(self._review_key(run_id))
         self._kv.delete(self._backdrop_request_key(run_id))
         rows = [r for r in self.read_index() if r.get("runId") != run_id]
         self._kv.set(_INDEX_KEY, {"runs": rows})

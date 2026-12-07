@@ -37,6 +37,7 @@ update it in the **same commit** when you change what it documents.
 | `view.py`, `packs.py` — play-view assembly, shaping, capability packs | [view-and-packs.md](docs/modules/view-and-packs.md) |
 | `scenes.py`, `widget.py`, `backdrop.py` — mounted scenes and backdrops | [scenes-and-backdrop.md](docs/modules/scenes-and-backdrop.md) |
 | `memory_graph.py` — the world-memory fact layer | [memory-graph.md](docs/modules/memory-graph.md) |
+| `continuity.py` — the pre-commit review and the time/habit readings | [turn-loop.md](docs/modules/turn-loop.md) |
 | `keepsakes.py`, `story_cards.py`, `memory_routes.py` — the meaning layer | [meaning-layer.md](docs/modules/meaning-layer.md) |
 | `routes.py`, `mcp_server.py`, `app.json`, `agents/worldsmith.json` | [surface.md](docs/modules/surface.md) |
 | anything under `web/src/` | [frontend.md](docs/modules/frontend.md) |

@@ -122,3 +122,37 @@ def _fake_gateway_api(monkeypatch):
     import narrator
 
     monkeypatch.setattr(narrator, "_gateway_api", FakeGatewayApi)
+
+
+import pytest  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _planned_rotation_on(request, monkeypatch):
+    """Planned rotations ship OFF (one chat per life); the rotation tests exercise
+    them, so they run with it on. A test marked ``rotation_default`` keeps the shipped value."""
+    if request.node.get_closest_marker("rotation_default"):
+        return
+    try:
+        import turn
+    except Exception:  # noqa: BLE001 — a test module that cannot import it has no use for it
+        return
+    monkeypatch.setattr(turn, "PLANNED_ROTATION", True)
+
+
+def pytest_configure(config):
+    config.addinivalue_line("markers", "rotation_default: run with the shipped PLANNED_ROTATION")
+    config.addinivalue_line("markers", "continuity_review: run with the continuity review on")
+
+
+@pytest.fixture(autouse=True)
+def _continuity_review_off(request, monkeypatch):
+    """Most tests commit the same stock prose every turn, which the review would
+    rightly hold back once. Tests marked ``continuity_review`` run it for real."""
+    if request.node.get_closest_marker("continuity_review"):
+        return
+    try:
+        import continuity
+    except Exception:  # noqa: BLE001
+        return
+    monkeypatch.setattr(continuity, "REVIEW_ENABLED", False)
