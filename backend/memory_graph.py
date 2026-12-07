@@ -1390,7 +1390,22 @@ def recall_candidates(
             scored.append((score, ev["turn"], cid, ev, reasons))
 
     scored.sort(key=lambda item: (-item[0], item[1], item[2]))
-    picked = scored[:limit]
+    # Equal scores are common on a long life (everyone shares the protagonist's
+    # family), and oldest-first among equals then offers the same six events every
+    # turn for dozens of turns; a conversation that already holds them stops
+    # echoing anything. Rotating each tie by the turn keeps the order deterministic
+    # (same turn, same answer) while a different slice of the life comes due.
+    rotated: list[tuple[int, int, str, dict[str, Any], list[str]]] = []
+    i = 0
+    while i < len(scored):
+        j = i
+        while j < len(scored) and scored[j][0] == scored[i][0]:
+            j += 1
+        group = scored[i:j]
+        shift = (turn * limit) % len(group) if len(group) > limit else 0
+        rotated.extend(group[shift:] + group[:shift])
+        i = j
+    picked = rotated[:limit]
 
     # One two-hop surprise (§7.2 rule 6): an event that shares an entity with a
     # PICKED candidate but not with the recent turns — explainable, but not
@@ -1656,6 +1671,20 @@ def star_payload(
     echo_sources: set[str] = set(index["echoedAt"])
     open_threads = {tid for tid, rec in index["threads"].items() if rec["resolved"] is None}
 
+    # Two more facts the narrator declares without being asked to rank them: the
+    # month a person first entered the life, and the event a relation changed
+    # because of. A life whose narrator writes every event as "notable" and stops
+    # echoing otherwise grows no new stars at all.
+    first_met: set[str] = set()
+    for eid, ent in index["entities"].items():
+        if eid == PLAYER or ent["kind"] != "character":
+            continue
+        for cid, ev in sorted(events.items(), key=lambda kv: (kv[1]["turn"], kv[0])):
+            if eid in ev["participants"]:
+                first_met.add(cid)
+                break
+    reasons = {str(rel.get("reasonEvent") or "") for rel in index["relations"]}
+
     picked_events: dict[str, dict[str, Any]] = {}
     for cid, ev in events.items():
         if ev["disclosure"] != "known":
@@ -1665,6 +1694,8 @@ def star_payload(
             or ev["echoes"]
             or cid in echo_sources
             or cid in cited
+            or cid in first_met
+            or cid in reasons
             or any(th["id"] in open_threads for th in ev["threads"])
         )
         if keep:

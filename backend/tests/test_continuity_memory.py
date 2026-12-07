@@ -383,3 +383,90 @@ def test_a_month_is_held_back_once_then_stored_and_the_read_carries_the_standing
     assert read["standing"][0]["text"] == "Swore to keep the song hidden"
     assert read["chapterAim"] == "Learn what the hum wants"
     assert read["elapsed"]["sinceTheFirstPage"] == "1 month"
+
+
+# ── a long life keeps moving ────────────────────────────────────────────────
+
+
+def _crowd(turns: int) -> list[dict]:
+    """Every month the same family, every event 'notable': the shape that froze recall."""
+    rows = [_entry(1, {"entities": [_ent("ma", "Ma"), _ent("da", "Da")]})]
+    for t in range(2, turns + 1):
+        rows.append(
+            _entry(
+                t,
+                {
+                    "events": [
+                        {
+                            "key": f"m{t}",
+                            "title": f"Month {t}",
+                            "summary": "s",
+                            "participants": ["player", "ma", "da"],
+                        }
+                    ]
+                },
+            )
+        )
+    return rows
+
+
+def test_tied_recall_candidates_rotate_instead_of_repeating_the_oldest():
+    index = mg.build_index(_crowd(60))
+    seen = [tuple(r["id"] for r in mg.recall_candidates(index, turn=t)) for t in (61, 62, 63)]
+    assert len(set(seen)) == 3
+    assert seen[0] == tuple(r["id"] for r in mg.recall_candidates(index, turn=61))
+
+
+def test_a_first_meeting_is_a_star_even_when_nothing_else_marks_it():
+    rows = _crowd(5) + [
+        _entry(
+            6,
+            {
+                "entities": [_ent("vale", "Master Vale")],
+                "events": [
+                    {
+                        "key": "met-vale",
+                        "title": "A clerk at the gate",
+                        "summary": "s",
+                        "participants": ["player", "vale"],
+                        "disclosure": "known",
+                    }
+                ],
+            },
+        )
+    ]
+    for row in rows:
+        for ev in (row.get("memory") or {}).get("events") or []:
+            ev.setdefault("disclosure", "known")
+    ids = {n["id"] for n in mg.star_payload(mg.build_index(rows), [])["nodes"]}
+    assert "event-6-met-vale" in ids
+    assert "event-2-m2" in ids  # the month Ma and Da first appear in an event
+    assert "event-3-m3" not in ids
+
+
+def _snap(turn: int, age: str, skills: str) -> dict:
+    return {
+        "turn": turn,
+        "panels": [
+            {
+                "fields": [
+                    {"id": "age", "value": age},
+                    {"id": "skills", "kind": "inventory", "items": [{"name": skills}]},
+                ]
+            }
+        ],
+    }
+
+
+def test_a_count_frozen_while_the_years_pass_is_named():
+    earlier = [
+        _snap(t, "Four years" if t < 40 else "Seven years", "six words (Mama, Da)")
+        for t in range(20, 60)
+    ]
+    state = {"status": {"age": "Seven years", "skills": ["six words (Mama, Da)"]}}
+    notes = continuity.frozen_counts(state, earlier, "month")
+    assert notes and '"six words"' in notes[0] and "Four years" in notes[0]
+    grown = {"status": {"age": "Seven years", "skills": ["speaks in whole sentences"]}}
+    assert continuity.frozen_counts(grown, earlier, "month") == []
+    same_age = [_snap(t, "Seven years", "six words") for t in range(20, 60)]
+    assert continuity.frozen_counts(state, same_age, "month") == []

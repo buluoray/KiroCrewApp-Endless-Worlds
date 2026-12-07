@@ -188,6 +188,66 @@ def stale_age(state: dict[str, Any], earlier: list[dict[str, Any]], turn: int, u
     )
 
 
+_NUMBER = (
+    r"(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|"
+    r"a few|a handful of|\d+)"
+)
+_COUNT = re.compile(rf"\b{_NUMBER}\s+(?:new\s+)?[a-z]+s\b", re.IGNORECASE)
+
+
+def _leaf_strings(value: Any) -> list[str]:
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, dict):
+        return [s for v in value.values() for s in _leaf_strings(v)]
+    if isinstance(value, list):
+        return [s for v in value for s in _leaf_strings(v)]
+    return []
+
+
+def _panel_text(entry: dict[str, Any]) -> str:
+    """Every word a month's panel snapshot shows (``value`` fields and ``items`` lists)."""
+    return " ".join(
+        s
+        for panel in entry.get("panels") or []
+        for f in panel.get("fields") or []
+        if isinstance(f, dict)
+        for s in _leaf_strings([f.get("value"), f.get("items")])
+    )
+
+
+def frozen_counts(state: dict[str, Any], earlier: list[dict[str, Any]], unit: str) -> list[str]:
+    """Counted abilities ('six words', 'two spells') the state has carried unchanged
+    while the age moved on, as short sentences.
+
+    A count the narrator wrote once reads to it as a fact, and the state is "the
+    whole truth", so a child who learned six words keeps six words for years.
+    Reported only when the age has changed since the count first appeared.
+    """
+    limit = AGE_STALE_AFTER.get(unit)
+    if not limit or not earlier:
+        return []
+    now = state_age(state)
+    phrases = {m.group(0).lower() for leaf in _leaf_strings(state) for m in _COUNT.finditer(leaf)}
+    found: list[str] = []
+    for phrase in sorted(phrases):
+        since = None
+        for entry in reversed(earlier):
+            if phrase not in _panel_text(entry).lower():
+                break
+            since = entry
+        if since is None:
+            continue
+        pages = int(earlier[-1].get("turn") or 0) - int(since.get("turn") or 0) + 1
+        then = _age_of_entry(since)
+        if pages >= limit and then and now and then != now:
+            found.append(
+                f'"{phrase}" has stood unchanged for {span(pages, unit)}, since the age read '
+                f'"{then}"; it is now "{now}". Grow it with the years, or say why it has not.'
+            )
+    return found[:3]
+
+
 def review_turn(
     *,
     prose: str,
@@ -213,6 +273,7 @@ def review_turn(
         age = stale_age(state, earlier, turn, unit)
         if age:
             notes.append(age)
+        notes.extend(frozen_counts(state, earlier, unit))
     except Exception:  # noqa: BLE001 — a reviewer must never be the reason a month is lost
         return []
     return notes
